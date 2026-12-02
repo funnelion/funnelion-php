@@ -56,6 +56,8 @@ final class Request
         public readonly ?string $gaSessionId = null,
         public readonly ?string $formKey = null,
         public readonly ?string $formName = null,
+        /** @var list<Attachment> */
+        public readonly array $attachments = [],
     ) {
         if ($ip === '') {
             throw new \InvalidArgumentException('ip must not be empty.');
@@ -63,6 +65,55 @@ final class Request
         if (count($fields) === 0) {
             throw new \InvalidArgumentException('fields must not be empty.');
         }
+        foreach ($attachments as $attachment) {
+            if (!$attachment instanceof Attachment) {
+                throw new \InvalidArgumentException('attachments must be Funnelion\\FormEvent\\Attachment instances.');
+            }
+        }
+    }
+
+    /**
+     * Total file bytes one request carries. Base64 adds a third, and
+     * Funnelion accepts a request body of up to 25 MB.
+     */
+    public const MAX_TOTAL_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+    /** Most files one submission sends. */
+    public const MAX_ATTACHMENTS = 20;
+
+    /**
+     * The attachments as sent: at most MAX_ATTACHMENTS, and files past
+     * the byte budget sent as descriptions only.
+     *
+     * @return list<Attachment>
+     */
+    public function attachmentsToSend(): array
+    {
+        $out = [];
+        $budget = self::MAX_TOTAL_ATTACHMENT_BYTES;
+        foreach (array_slice($this->attachments, 0, self::MAX_ATTACHMENTS) as $attachment) {
+            $size = $attachment->contents !== null ? strlen($attachment->contents) : 0;
+            if ($attachment->contents !== null && $size > $budget) {
+                $attachment = $attachment->described();
+            } else {
+                $budget -= $size;
+            }
+            $out[] = $attachment;
+        }
+
+        return $out;
+    }
+
+    /** Whether any file body goes out, which makes the request large. */
+    public function carriesFiles(): bool
+    {
+        foreach ($this->attachmentsToSend() as $attachment) {
+            if ($attachment->contents !== null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -106,6 +157,10 @@ final class Request
         }
         if ($this->gaSessionId !== null) {
             $out['ga_session_id'] = $this->gaSessionId;
+        }
+        $attachments = $this->attachmentsToSend();
+        if ($attachments !== []) {
+            $out['attachments'] = array_map(static fn (Attachment $a): array => $a->toArray(), $attachments);
         }
 
         return $out;
